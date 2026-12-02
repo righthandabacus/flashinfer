@@ -1,9 +1,20 @@
-import multiprocessing as mp
-import socket
 from typing import Any
 
 import numpy as np
 import pytest
+
+# Direct script execution puts tests/comm, rather than the checkout, on sys.path.
+if not __package__:
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from tests.comm.test_helpers.distributed import (
+    file_rendezvous,
+    gpu_cases,
+    run_processes,
+)
 import torch
 import torch.distributed as dist
 
@@ -36,17 +47,16 @@ def _run_correctness_worker(
     rank,
     dtype,
     hidden_dim,
-    distributed_init_port,
+    init_method,
     legacy_api=True,
     weight_bias=0.0,
     gpu_offset=0,
 ):
     device = torch.device(f"cuda:{rank + gpu_offset}")
     torch.cuda.set_device(device)
-    distributed_init_method = f"tcp://localhost:{distributed_init_port}"
     dist.init_process_group(
         backend="nccl",
-        init_method=distributed_init_method,
+        init_method=init_method,
         rank=rank,
         world_size=world_size,
     )
@@ -427,7 +437,7 @@ def _run_twoshot_growing_grid_worker(
     rank,
     dtype,
     hidden_dim,
-    distributed_init_port,
+    init_method,
     small_token_num,
     large_token_num,
     gpu_offset=0,
@@ -438,7 +448,7 @@ def _run_twoshot_growing_grid_worker(
     torch.cuda.set_device(device)
     dist.init_process_group(
         backend="nccl",
-        init_method=f"tcp://localhost:{distributed_init_port}",
+        init_method=init_method,
         rank=rank,
         world_size=world_size,
         device_id=device,
@@ -499,17 +509,6 @@ def _run_twoshot_growing_grid_worker(
         dist.destroy_process_group()
 
 
-def get_open_port() -> int:
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind(("127.0.0.1", 0))
-            return s.getsockname()[1]
-    except OSError:
-        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as s:
-            s.bind(("::1", 0))
-            return s.getsockname()[1]
-
-
 def multi_process_parallel(
     world_size: int,
     dtype: torch.dtype,
@@ -518,30 +517,16 @@ def multi_process_parallel(
     target_args: tuple = (),
     gpu_offset: int = 0,
 ) -> None:
-    mp.set_start_method("spawn", force=True)
-
-    procs = []
-    distributed_init_port = get_open_port()
-    for i in range(world_size):
-        proc_args = (
-            (
-                world_size,
-                i,
-                dtype,
-                hidden_dim,
-                distributed_init_port,
-            )
-            + target_args
-            + (gpu_offset,)
-        )
-        proc = mp.Process(target=test_target, args=proc_args, name=f"Worker-{i}")
-        proc.start()
-        procs.append(proc)
-
-    for i in range(world_size):
-        procs[i].join()
-        assert procs[i].exitcode == 0, (
-            f"Process {i} failed with exit code {procs[i].exitcode}"
+    with file_rendezvous() as init_method:
+        run_processes(
+            test_target,
+            [
+                (world_size, rank, dtype, hidden_dim, init_method)
+                + target_args
+                + (gpu_offset,)
+                for rank in range(world_size)
+            ],
+            timeout=7200,
         )
 
 
@@ -550,7 +535,7 @@ def _run_fp32_twoshot_worker(
     rank,
     dtype,
     hidden_dim,
-    distributed_init_port,
+    init_method,
     max_token_num,
     gpu_offset=0,
 ):
@@ -560,7 +545,7 @@ def _run_fp32_twoshot_worker(
     torch.cuda.set_device(device)
     dist.init_process_group(
         backend="nccl",
-        init_method=f"tcp://localhost:{distributed_init_port}",
+        init_method=init_method,
         rank=rank,
         world_size=world_size,
         device_id=device,
@@ -608,7 +593,7 @@ def _run_fp32_twoshot_worker(
         dist.destroy_process_group()
 
 
-@pytest.mark.parametrize("world_size", [2, 4])
+@pytest.mark.parametrize("world_size", gpu_cases([2, 4]))
 def test_trtllm_allreduce_fusion_fp32_twoshot_max_tokens(world_size):
     """fp32 two-shot at max_token_num must fit in the workspace (sized per element)."""
     available_gpus = torch.cuda.device_count()
@@ -626,7 +611,7 @@ def test_trtllm_allreduce_fusion_fp32_twoshot_max_tokens(world_size):
 
 
 # Run as: python tests/comm/test_trtllm_allreduce_fusion.py
-@pytest.mark.parametrize("world_size", [2, 4, 8])
+@pytest.mark.parametrize("world_size", gpu_cases([2, 4, 8]))
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("hidden_dim", [1024, 2048, 4096, 7168, 8192])
 @pytest.mark.parametrize("legacy_api", [True, False])
@@ -662,7 +647,13 @@ def test_trtllm_allreduce_fusion(
     )
 
 
-@pytest.mark.parametrize("world_size", [2, 4])
+@pytest.mark.parametrize(
+    "world_size",
+    [
+        pytest.param(2, marks=pytest.mark.gpu_resources(count=3)),
+        pytest.param(4, marks=pytest.mark.gpu_resources(count=5)),
+    ],
+)
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
 @pytest.mark.parametrize("legacy_api", [True, False])
 def test_trtllm_allreduce_fusion_gpu_offset(world_size, dtype, legacy_api):
@@ -701,7 +692,7 @@ def test_trtllm_allreduce_fusion_gpu_offset(world_size, dtype, legacy_api):
     print(f"gpu_offset allreduce fusion tp={world_size} ({api_str} API): OK")
 
 
-@pytest.mark.parametrize("world_size", [2, 4, 8])
+@pytest.mark.parametrize("world_size", gpu_cases([2, 4, 8]))
 @pytest.mark.parametrize("hidden_dim", [4096, 7168])
 def test_trtllm_allreduce_fusion_twoshot_growing_grid(world_size, hidden_dim):
     """Two-shot calls whose grid grows between calls must not pass the barrier early.

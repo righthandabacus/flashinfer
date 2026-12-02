@@ -79,6 +79,7 @@ def _launch_subgroup_test(tp_size: int, hidden_dim: int, use_unified_api: bool):
     elastic_launch(config, _worker_subgroup)(tp_size, hidden_dim, use_unified_api)
 
 
+@pytest.mark.gpu_resources(count=4)
 @pytest.mark.parametrize("tp_size", [2])
 @pytest.mark.parametrize("hidden_dim", [1024, 7168])
 @pytest.mark.parametrize("use_unified_api", [False, True])

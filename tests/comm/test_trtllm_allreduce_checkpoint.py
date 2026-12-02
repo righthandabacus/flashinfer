@@ -1,11 +1,10 @@
-import socket
 import sys
 from pathlib import Path
 
 import pytest
 import torch
 import torch.distributed as dist
-import torch.multiprocessing as mp
+from tests.comm.test_helpers.distributed import file_rendezvous, run_processes
 
 
 def test_protocol_restore_resets_inference_flags(monkeypatch) -> None:
@@ -59,19 +58,13 @@ def test_checkpoint_lifecycle_rejects_torch_symmetric_memory_backing() -> None:
             workspace.checkpoint_restore(None)
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 def _run_worker(
-    rank: int, world_size: int, port: int, num_tokens: int, use_oneshot: bool
+    rank: int, world_size: int, init_method: str, num_tokens: int, use_oneshot: bool
 ) -> None:
     torch.cuda.set_device(rank)
     dist.init_process_group(
         "gloo",
-        init_method=f"tcp://127.0.0.1:{port}",
+        init_method=init_method,
         rank=rank,
         world_size=world_size,
     )
@@ -133,6 +126,7 @@ def _run_worker(
         dist.destroy_process_group()
 
 
+@pytest.mark.gpu_resources(count=2)
 @pytest.mark.parametrize("num_tokens,use_oneshot", [(1, True), (4, False)])
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
@@ -147,9 +141,8 @@ def test_graph_replay_after_symmetric_memory_remap(
     if repo_root not in sys.path:
         sys.path.insert(0, repo_root)
 
-    mp.spawn(
-        _run_worker,
-        args=(2, _free_port(), num_tokens, use_oneshot),
-        nprocs=2,
-        join=True,
-    )
+    with file_rendezvous() as init_method:
+        run_processes(
+            _run_worker,
+            [(rank, 2, init_method, num_tokens, use_oneshot) for rank in range(2)],
+        )

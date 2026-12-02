@@ -32,10 +32,13 @@ c_torch_handle_list = []
 barrier_flag_local_handle_list = []
 
 # Skip all tests when not launched via torchrun / torch.distributed.launch.
-pytestmark = pytest.mark.skipif(
-    "RANK" not in os.environ,
-    reason="Must be launched with torchrun (RANK env var not set)",
-)
+pytestmark = [
+    pytest.mark.skipif(
+        "RANK" not in os.environ,
+        reason="Must be launched with torchrun (RANK env var not set)",
+    ),
+    pytest.mark.gpu_resources(count=4, launcher="torchrun", ranks=4),
+]
 
 
 @pytest.fixture(scope="session", autouse=True)
