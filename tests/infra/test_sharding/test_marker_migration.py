@@ -58,6 +58,7 @@ def _environment(world=None, mpi=None):
         for key, value in os.environ.items()
         if key not in ("WORLD_SIZE", "OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "PMIX_SIZE")
     }
+    env.pop("FLASHINFER_GPU_CAPACITY", None)
     env.update(
         PYTHONPATH=str(ROOT),
         PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
