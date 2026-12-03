@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import time
 import uuid
 
@@ -234,7 +235,7 @@ def test_wrapper_exports_default_junit_directory(tmp_path):
         shutil.copy(ROOT / "scripts/infra" / name, scripts / name)
     (scripts / "setup_test_env.sh").write_text("install_and_verify() { :; }\n")
     executable = tmp_path / "python"
-    executable.write_text("""#!/usr/bin/python3
+    executable.write_text(f"""#!{sys.executable}
 import os, sys
 from pathlib import Path
 if sys.argv[2] == "scripts.infra.test_sharding.discovery":
