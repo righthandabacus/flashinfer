@@ -34,6 +34,7 @@ from flashinfer.comm import (
     create_allreduce_fusion_workspace,
     is_mnnvl_cutedsl_supported,
 )
+from tests.comm.test_helpers.comm import gather_fp32_sum
 
 pytestmark = [
     pytest.mark.gpu_resources(count=4, launcher="torchrun", ranks=4),
@@ -114,12 +115,6 @@ def _local(m: int, seed: int) -> torch.Tensor:
     )
 
 
-def _fp32_sum(local: torch.Tensor, group) -> torch.Tensor:
-    peers = [torch.empty_like(local) for _ in range(dist.get_world_size(group))]
-    dist.all_gather(peers, local, group=group)
-    return torch.stack(peers).float().sum(0)
-
-
 def _assert_bf16_of(
     actual: torch.Tensor,
     expected: torch.Tensor,
@@ -148,7 +143,7 @@ def test_plain_all_reduce(distributed_group):
     try:
         for m in TOKEN_COUNTS:
             local = _local(m, 100 * m)
-            expected = _fp32_sum(local, group)
+            expected = gather_fp32_sum(local, group)
             returned = allreduce_fusion(
                 input=local,
                 workspace=workspace,
@@ -223,7 +218,7 @@ def test_residual_rms_norm(distributed_group):
                 dtype=torch.bfloat16,
                 device="cuda",
             )
-            reduced = _fp32_sum(local, group)
+            reduced = gather_fp32_sum(local, group)
             prenorm = reduced + residual.float()
             magnitude = torch.maximum(reduced.abs(), residual.float().abs())
             residual_out = torch.empty_like(local)
@@ -273,7 +268,7 @@ def test_residual_rms_norm_dynamic_fp8(distributed_group):
                 dtype=torch.bfloat16,
                 device="cuda",
             )
-            reduced = _fp32_sum(local, group)
+            reduced = gather_fp32_sum(local, group)
             prenorm = reduced + residual.float()
             magnitude = torch.maximum(reduced.abs(), residual.float().abs())
             residual_out = torch.empty_like(local)

@@ -15,6 +15,7 @@ import torch.distributed as dist
 
 import flashinfer.comm as comm
 from flashinfer.comm.mnnvl import TorchDistBackend
+from tests.comm.test_helpers.comm import gather_fp32_sum
 
 
 _WS2_DISABLE_ENV = "FLASHINFER_SPECIALIZED_KERNEL_DISABLE"
@@ -76,8 +77,7 @@ def _check_ws2_specialized_call(workspace, group, expect_specialized: bool) -> N
     ).bfloat16()
     gamma = (0.1 * torch.randn(hidden_dim, generator=shared, device="cuda")).bfloat16()
     # The reference reduces over this rank's sub-group only.
-    x_all = [torch.empty_like(x) for _ in range(dist.get_world_size(group))]
-    dist.all_gather(x_all, x, group=group)
+    s = gather_fp32_sum(x, group).bfloat16()
     residual_out = torch.empty_like(x)
     norm_out = torch.empty_like(x)
     before = stats()["dispatch_count"]
@@ -102,7 +102,6 @@ def _check_ws2_specialized_call(workspace, group, expect_specialized: bool) -> N
     assert len(set(routes)) == 1, (
         f"the sub-group's ranks took different routes: {routes}"
     )
-    s = torch.stack([t.float() for t in x_all]).sum(0).bfloat16()
     h = (s.float() + residual.float()).bfloat16()
     hf = h.float()
     norm = (

@@ -9,6 +9,7 @@ import torch
 import torch.distributed as dist
 
 import flashinfer.comm as comm
+from tests.comm.test_helpers.comm import gather_fp32_sum
 from tests.comm.test_helpers.distributed import (
     file_rendezvous,
     gpu_cases,
@@ -176,11 +177,9 @@ def _run_graph_buffer_ipc_meta_worker(world_size: int, rank: int, init_method: s
         g.replay()
         torch.cuda.synchronize()
 
-        # Verify with NCCL reference
-        inp1_ref = inp1_test.clone()
-        inp2_ref = inp2_test.clone()
-        dist.all_reduce(inp1_ref, group=group)
-        dist.all_reduce(inp2_ref, group=group)
+        # The kernel accumulates in FP32 and rounds once to the output dtype.
+        inp1_ref = gather_fp32_sum(inp1_test, group).to(inp1_test.dtype)
+        inp2_ref = gather_fp32_sum(inp2_test, group).to(inp2_test.dtype)
 
         torch.testing.assert_close(out1, inp1_ref, rtol=1e-3, atol=1e-3)
         torch.testing.assert_close(out2, inp2_ref, rtol=1e-3, atol=1e-3)

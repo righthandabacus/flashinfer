@@ -7,6 +7,13 @@ import torch.distributed as dist
 import torch.distributed.distributed_c10d as c10d
 
 
+def gather_fp32_sum(local: torch.Tensor, group: dist.ProcessGroup) -> torch.Tensor:
+    """Gather rank-local inputs and sum in FP32. The caller controls rounding."""
+    peers = [torch.empty_like(local) for _ in range(dist.get_world_size(group))]
+    dist.all_gather(peers, local, group=group)
+    return torch.stack(peers).float().sum(dim=0)
+
+
 def _get_rank_info_from_env():
     """Get rank and world_size from environment variables.
 
